@@ -1,0 +1,29 @@
+# Environment secrets
+.env
+backend/.env
+frontend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Backend runtime data
+backend/storage/
+backend/*.log
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+frontend/*.log
+
+# Research/output cache
+.firecrawl/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
