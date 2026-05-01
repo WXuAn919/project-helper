@@ -50,3 +50,28 @@ export async function getProjects() {
   if (!response.ok) throw new Error('Failed to load project list')
   return response.json()
 }
+
+export async function getProjectFiles(projectId) {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}/files`))
+  if (!response.ok) throw new Error('Failed to load source files')
+  return response.json()
+}
+
+export async function getFileContent(projectId, path) {
+  const response = await fetch(apiUrl('/api/files/content'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, path })
+  })
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(text || `Request failed: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function getChatHistory(projectId) {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}/chat/history`))
+  if (!response.ok) throw new Error('Failed to load chat history')
+  return response.json()
+}

@@ -36,6 +36,19 @@ def init_db() -> None:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_hash ON projects(repo_hash)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_project ON chat_messages(project_id, id)")
         conn.commit()
 
 
@@ -142,3 +155,32 @@ def upsert_project(
             project_id = cursor.lastrowid
         row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return row_to_dict(row) or {}
+
+
+def add_chat_message(project_id: int, role: str, content: str) -> dict[str, Any]:
+    now = utc_now()
+    with get_conn() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO chat_messages (project_id, role, content, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (project_id, role, content, now),
+        )
+        row = conn.execute("SELECT * FROM chat_messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+
+def list_chat_messages(project_id: int, limit: int = 200) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, project_id, role, content, created_at
+            FROM chat_messages
+            WHERE project_id = ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (project_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Code2,
   Database,
+  FileCode2,
   Github,
   Loader2,
   MessageSquareText,
@@ -16,7 +17,7 @@ import {
   Terminal,
   Zap
 } from 'lucide-vue-next'
-import { getProjects, streamPost } from './api'
+import { getChatHistory, getFileContent, getProjectFiles, getProjects, streamPost } from './api'
 import { renderMarkdown } from './markdown'
 
 const repoUrl = ref('https://github.com/tiangolo/fastapi')
@@ -33,10 +34,36 @@ const asking = ref(false)
 const error = ref('')
 const activeTab = ref('report')
 const transcriptRef = ref(null)
+const sourceFiles = ref([])
+const selectedFile = ref(null)
+const fileContent = ref('')
+const fileLoading = ref(false)
 
 const renderedReport = computed(() => renderMarkdown(report.value))
 const currentSummary = computed(() => selectedProject.value?.summary_json || selectedProject.value?.summary || null)
 const languageBadges = computed(() => currentSummary.value?.languages?.slice(0, 8) || [])
+const fileLanguage = computed(() => {
+  const path = selectedFile.value?.path || ''
+  const ext = path.split('.').pop()
+  const map = {
+    py: 'python',
+    js: 'javascript',
+    vue: 'html',
+    css: 'css',
+    html: 'html',
+    json: 'json',
+    md: 'markdown',
+    yml: 'yaml',
+    yaml: 'yaml',
+    toml: 'toml'
+  }
+  return map[ext] || 'text'
+})
+const renderedFileContent = computed(() => {
+  if (!selectedFile.value) return ''
+  const fenced = `\`\`\`${fileLanguage.value}\n${fileContent.value || ''}\n\`\`\``
+  return renderMarkdown(fenced)
+})
 
 function scrollChat() {
   nextTick(() => {
@@ -47,6 +74,27 @@ function scrollChat() {
 async function refreshProjects() {
   try {
     projects.value = await getProjects()
+  } catch (err) {
+    error.value = err.message
+  }
+}
+
+async function loadProjectWorkspace(project) {
+  if (!project?.id) return
+  try {
+    const [filesResult, historyResult] = await Promise.all([
+      getProjectFiles(project.id),
+      getChatHistory(project.id)
+    ])
+    sourceFiles.value = filesResult.files || []
+    messages.value = (historyResult.messages || []).map((item) => ({
+      role: item.role,
+      content: item.content
+    }))
+    if (!selectedFile.value && sourceFiles.value.length > 0) {
+      await openFile(sourceFiles.value[0])
+    }
+    scrollChat()
   } catch (err) {
     error.value = err.message
   }
@@ -79,6 +127,9 @@ async function analyze() {
           report.value = data.project.report || ''
           progress.value = 100
           statusText.value = data.cached ? '命中缓存，报告已加载' : '分析完成，报告已缓存'
+          selectedFile.value = null
+          fileContent.value = ''
+          loadProjectWorkspace(data.project)
           refreshProjects()
         },
         error(data) {
@@ -94,14 +145,35 @@ async function analyze() {
   }
 }
 
-function openProject(project) {
+async function openProject(project) {
   selectedProject.value = project
   report.value = project.report || ''
   repoUrl.value = project.repo_url
   progress.value = project.status === 'ready' ? 100 : 0
   statusText.value = project.status === 'ready' ? '缓存项目已加载' : project.status
   messages.value = []
+  sourceFiles.value = []
+  selectedFile.value = null
+  fileContent.value = ''
   activeTab.value = 'report'
+  await loadProjectWorkspace(project)
+}
+
+async function openFile(file) {
+  if (!selectedProject.value?.id || !file?.path) return
+  selectedFile.value = file
+  fileLoading.value = true
+  error.value = ''
+  try {
+    const result = await getFileContent(selectedProject.value.id, file.path)
+    fileContent.value = result.content || ''
+    activeTab.value = 'source'
+  } catch (err) {
+    fileContent.value = ''
+    error.value = err.message
+  } finally {
+    fileLoading.value = false
+  }
 }
 
 async function ask() {
@@ -119,7 +191,7 @@ async function ask() {
   try {
     await streamPost(
       '/api/chat/stream',
-      { project_id: selectedProject.value.id, question: text },
+      { project_id: selectedProject.value.id, question: text, file_path: selectedFile.value?.path || null },
       {
         progress(data) {
           statusText.value = data.message || statusText.value
@@ -130,6 +202,7 @@ async function ask() {
         },
         done() {
           statusText.value = '问答完成'
+          loadProjectWorkspace(selectedProject.value)
         },
         error(data) {
           assistant.content += `\n\n> ${data.message || '回答失败'}`
@@ -252,6 +325,9 @@ onMounted(refreshProjects)
         <button :class="{ active: activeTab === 'report' }" @click="activeTab = 'report'">
           <BookOpen :size="17" /> 分析报告
         </button>
+        <button :class="{ active: activeTab === 'source' }" @click="activeTab = 'source'">
+          <FileCode2 :size="17" /> 源码阅读
+        </button>
         <button :class="{ active: activeTab === 'chat' }" @click="activeTab = 'chat'">
           <MessageSquareText :size="17" /> 源码问答
         </button>
@@ -264,6 +340,46 @@ onMounted(refreshProjects)
           <p>系统会克隆项目、扫描依赖和目录结构，并把进度实时推送到这里。</p>
         </div>
         <article v-else class="markdown-body" v-html="renderedReport"></article>
+      </section>
+
+      <section v-show="activeTab === 'source'" class="source-surface">
+        <aside class="file-list">
+          <div class="file-list-head">
+            <span>源码文件</span>
+            <strong>{{ sourceFiles.length }}</strong>
+          </div>
+          <button
+            v-for="file in sourceFiles"
+            :key="file.path"
+            class="file-item"
+            :class="{ active: selectedFile?.path === file.path }"
+            @click="openFile(file)"
+          >
+            <FileCode2 :size="15" />
+            <span>{{ file.path }}</span>
+          </button>
+          <div v-if="selectedProject && sourceFiles.length === 0" class="file-empty">
+            当前项目没有可直接阅读的源码文件，可能是本地仓库副本不存在或文件类型被过滤。
+          </div>
+        </aside>
+        <article class="file-reader">
+          <div v-if="!selectedFile" class="empty-state compact">
+            <FileCode2 :size="38" />
+            <h2>选择一个文件开始阅读</h2>
+            <p>打开文件后，你可以结合右侧问答追问具体实现细节。</p>
+          </div>
+          <div v-else>
+            <div class="file-title">
+              <span>{{ selectedFile.path }}</span>
+              <strong>{{ selectedFile.size }} bytes</strong>
+            </div>
+            <div v-if="fileLoading" class="file-loading">
+              <Loader2 class="spin" :size="18" />
+              <span>正在读取文件</span>
+            </div>
+            <div v-else class="markdown-body" v-html="renderedFileContent"></div>
+          </div>
+        </article>
       </section>
 
       <section v-show="activeTab === 'chat'" class="chat-surface">

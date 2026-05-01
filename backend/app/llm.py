@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .config import get_settings
+from .files import ensure_inside_root
 from .indexer import safe_read, search_code
 
 
@@ -32,10 +33,8 @@ def create_chat_model(streaming: bool = False) -> Any:
         model=settings.deepseek_model,
         temperature=0.2,
         streaming=streaming,
-        model_kwargs={
-            "reasoning_effort": "high",
-            "extra_body": {"thinking": {"type": "enabled"}},
-        },
+        reasoning_effort="high",
+        extra_body={"thinking": {"type": "enabled"}},
     )
 
 
@@ -168,7 +167,42 @@ def generate_local_report(repo_url: str, index: dict[str, Any]) -> str:
 """
 
 
-async def stream_llm_answer(root: Path, index: dict[str, Any], question: str) -> AsyncIterator[str]:
+def referenced_file_context(root: Path, index: dict[str, Any], question: str, file_path: str | None = None) -> str:
+    candidates: list[str] = []
+    if file_path:
+        candidates.append(file_path)
+    question_lower = question.lower()
+    for item in index.get("files", []):
+        path = item.get("path", "")
+        name = Path(path).name
+        if path and (path.lower() in question_lower or name.lower() in question_lower):
+            candidates.append(path)
+    seen: set[str] = set()
+    blocks: list[str] = []
+    for candidate in candidates[:4]:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            target = ensure_inside_root(root.resolve(), candidate)
+            if not target.exists() or not target.is_file():
+                continue
+            content = safe_read(target, 80_000)
+            if not content:
+                continue
+            rel = target.relative_to(root.resolve()).as_posix()
+            blocks.append(f"完整文件：`{rel}`\n```text\n{content[:80_000]}\n```")
+        except Exception:
+            continue
+    return "\n\n".join(blocks)
+
+
+async def stream_llm_answer(
+    root: Path,
+    index: dict[str, Any],
+    question: str,
+    file_path: str | None = None,
+) -> AsyncIterator[str]:
     from langchain_core.messages import HumanMessage, SystemMessage
 
     hits = search_code(root, question, limit=10)
@@ -176,7 +210,8 @@ async def stream_llm_answer(root: Path, index: dict[str, Any], question: str) ->
     for hit in hits:
         snippet_text = "\n\n".join(item["code"] for item in hit.get("snippets", []))
         snippets.append(f"文件：`{hit['path']}`\n```text\n{snippet_text}\n```")
-    context = "\n\n".join(snippets) or compact_context(index)
+    direct_files = referenced_file_context(root, index, question, file_path)
+    context = "\n\n".join(part for part in [direct_files, "\n\n".join(snippets)] if part) or compact_context(index)
     system = """你是 project-helper 的源码问答 Agent。
 你已经自动搜索了相关源码片段。回答时要引用文件路径，先给结论，再解释依据。
 如果证据不足，请明确说明还应该看哪些文件。"""
@@ -188,8 +223,11 @@ async def stream_llm_answer(root: Path, index: dict[str, Any], question: str) ->
             yield str(content)
 
 
-def local_answer(root: Path, question: str) -> str:
+def local_answer(root: Path, question: str, index: dict[str, Any] | None = None, file_path: str | None = None) -> str:
+    direct_files = referenced_file_context(root, index or {}, question, file_path)
     hits = search_code(root, question, limit=8)
+    if direct_files:
+        return "我先打开相关源码文件，下面是可直接核对的内容：\n\n" + direct_files
     if not hits:
         return "我在源码里没有直接搜到明显匹配。建议换一个更具体的关键词，比如函数名、类名、页面名或报错文本。"
     sections = ["我先根据本地代码搜索给你一个可验证的答案：\n"]
@@ -203,6 +241,13 @@ def local_answer(root: Path, question: str) -> str:
     return "\n\n".join(sections)
 
 
+def llm_fallback_note(error: Exception) -> str:
+    return (
+        "\n\n> DeepSeek 调用失败，已自动切换到本地源码索引模式。"
+        f"错误信息：`{str(error)}`"
+    )
+
+
 def read_relative_file(root: Path, relative_path: str, limit: int = 24_000) -> str:
     target = (root / relative_path).resolve()
     if not str(target).startswith(str(root.resolve())):
@@ -210,4 +255,3 @@ def read_relative_file(root: Path, relative_path: str, limit: int = 24_000) -> s
     if not target.exists() or not target.is_file():
         raise FileNotFoundError(relative_path)
     return safe_read(target, limit)
-

@@ -54,12 +54,14 @@ def remove_tree(path: Path) -> bool:
 
 
 def clone_or_refresh(repo_url: str, local_path: Path, force: bool = False) -> str:
-    if force and local_path.exists():
-        removed = remove_tree(local_path)
-        if not removed and (local_path / ".git").exists():
-            return "本地仓库正在被系统占用，已复用现有副本重新分析"
     if local_path.exists() and (local_path / ".git").exists():
+        if force:
+            return "已复用本地仓库并重新分析"
         return "仓库已存在，复用本地副本"
+    if local_path.exists():
+        removed = remove_tree(local_path)
+        if not removed:
+            raise RuntimeError("本地仓库目录损坏且无法清理，请关闭占用该目录的程序后重试")
     local_path.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         ["git", "clone", "--depth", "1", f"{repo_url}.git", str(local_path)],
